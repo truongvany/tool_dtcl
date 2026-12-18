@@ -1,0 +1,7 @@
+# Tested Windows x64 environment, Python 3.11
+PySide6-WebEngine==6.12.1.140
+numpy==2.4.6
+opencv-python==5.1.0.95
+pytesseract==0.3.13
+Pillow==13.0.0
+packaging==26.4

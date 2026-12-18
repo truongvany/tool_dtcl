@@ -2,11 +2,16 @@
 
 Giao diện React chạy trong cửa sổ Qt WebEngine của `gui_tool.py`. Bản dựng trong `web/dist` chạy ngoại tuyến, không cần máy chủ, Node.js hay trình duyệt bên ngoài. Giữ cả thư mục này khi sao chép tool. Khi mở, bot chờ bạn quét thiết bị, bấm **Bắt đầu** và xác nhận.
 
-## Cập nhật từ giao diện Qt cũ
+## Mở tool và tự cài thư viện
+
+Tải toàn bộ dự án bằng **Code → Download ZIP**, giải nén rồi nhấp đúp **TFT Auto Bot.cmd** ở thư mục gốc. Shortcut Windows `.lnk` chỉ dùng trên máy đã tạo nó và không đi kèm bản tải về. Khi chép sang máy khác, dùng tệp `TFT Auto Bot.cmd` và giữ `start_bot.py`, `requirements.txt`, mã nguồn, các ảnh nhận diện cùng thư mục `web/dist`. Bỏ qua `.venv` và shortcut cũ.
+
+Máy cần Python 3.11 64-bit kèm Python Launcher hoặc lệnh `python` trong PATH. Trình mở tự tạo `.venv` khi thiếu, kiểm tra các thư viện và gọi pip theo `requirements.txt` nếu kiểm tra thất bại. Lần đầu có thể cần mạng và mất vài phút. Khi đã đủ thư viện, tool mở ngoại tuyến. Trình mở không cài Python, giả lập hay chương trình Tesseract OCR.
+
+Để kiểm tra và bổ sung thư viện mà không mở giao diện, chạy trong PowerShell tại thư mục tool.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install PySide6-WebEngine==6.12.1.140
-.\.venv\Scripts\pythonw.exe .\gui_tool.py
+& '.\TFT Auto Bot.cmd' --check
 ```
 
 ## Điều khiển từng máy
@@ -50,7 +55,7 @@ Mở PowerShell tại thư mục dự án, sau đó chạy:
 
 ```powershell
 py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install PySide6-WebEngine==6.12.1.140 opencv-python numpy pytesseract
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 winget install --id UB-Mannheim.TesseractOCR --exact --silent --accept-package-agreements --accept-source-agreements
 ```
 

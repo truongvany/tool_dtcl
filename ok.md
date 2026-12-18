@@ -8,14 +8,20 @@ Máy đã có Python 3.11.9, môi trường `.venv`, các thư viện cần thi�
 
 1. Mở MuMu Player hoặc LDPlayer, bật ADB trong cài đặt giả lập và mở TFT.
 2. Đặt màn hình ngang **960 × 540**. Nếu đang trong trận, cứ để nguyên màn hình hiện tại.
-3. Mở PowerShell và chạy hai dòng sau.
+3. Nhấp đúp **TFT Auto Bot.cmd** trong thư mục đã giải nén.
+4. Bấm **Quét thiết bị**. Sau khi quét, tool chờ bạn bấm **Bắt đầu** trên từng máy.
+
+## Mở tool và tự cài thư viện
+
+Tải toàn bộ dự án bằng **Code → Download ZIP**, giải nén rồi nhấp đúp **TFT Auto Bot.cmd** ở thư mục gốc. Shortcut Windows `.lnk` chỉ dùng trên máy đã tạo nó và không đi kèm bản tải về. Khi chép sang máy khác, dùng tệp `TFT Auto Bot.cmd` và giữ `start_bot.py`, `requirements.txt`, mã nguồn, các ảnh nhận diện cùng thư mục `web/dist`. Bỏ qua `.venv` và shortcut cũ.
+
+Máy cần Python 3.11 64-bit kèm Python Launcher hoặc lệnh `python` trong PATH. Trình mở tự tạo `.venv` khi thiếu, kiểm tra các thư viện và gọi pip theo `requirements.txt` nếu kiểm tra thất bại. Lần đầu có thể cần mạng và mất vài phút. Khi đã đủ thư viện, tool mở ngoại tuyến. Trình mở không cài Python, giả lập hay chương trình Tesseract OCR.
+
+Để kiểm tra và bổ sung thư viện mà không mở giao diện, chạy trong PowerShell tại thư mục tool.
 
 ```powershell
-Set-Location 'Y:\tool\tool'
-.\.venv\Scripts\python.exe .\gui_tool.py
+& '.\TFT Auto Bot.cmd' --check
 ```
-
-4. Bấm **Quét thiết bị**. Sau khi quét, tool chờ bạn bấm **Bắt đầu** trên từng máy.
 
 ## Điều khiển từng máy
 
@@ -59,7 +65,7 @@ Mở PowerShell trong thư mục chứa `gui_tool.py`. Nếu chuyển từ máy 
 
 ```powershell
 py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install PySide6-WebEngine==6.12.1.140 opencv-python==5.1.0.95 numpy==2.4.6 pytesseract==0.3.13 pillow==13.0.0
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 ## Kiểm tra khi tool không chạy
