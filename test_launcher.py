@@ -10,6 +10,10 @@ import start_bot
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(start_bot, "ROOT", self.root))
+        (self.root / "web" / "dist").mkdir(parents=True)
+        for name in ("gui_tool.py", "requirements.txt", "web/dist/index.html"):
+            (self.root / name).touch()
         self.python = self.root / ".venv" / "Scripts" / "python.exe"
         self.python.parent.mkdir(parents=True)
         self.python.touch()
@@ -20,6 +24,31 @@ class LauncherTests(unittest.TestCase):
         self.run.return_value = Mock(returncode=0)
         self.assertEqual(start_bot.prepare(self.root), self.python)
         self.assertEqual(self.run.call_count, 1)
+
+    def test_install_does_not_launch_gui(self):
+        self.run.return_value = Mock(returncode=0)
+        with patch.object(start_bot, "prepare", return_value=self.python) as install, \
+                patch.object(start_bot.subprocess, "Popen") as launch:
+            self.assertEqual(start_bot.main(["--install"]), 0)
+            install.assert_called_once()
+            launch.assert_not_called()
+
+    def test_run_never_installs(self):
+        self.run.return_value = Mock(returncode=0)
+        with patch.object(start_bot, "prepare") as install, \
+                patch.object(start_bot.subprocess, "Popen") as launch:
+            self.assertEqual(start_bot.main(["--run"]), 0)
+            install.assert_not_called()
+            launch.assert_called_once()
+            self.assertIn("gui_tool.py", launch.call_args.args[0])
+
+    def test_check_missing_dependency_does_not_repair_or_launch(self):
+        self.run.return_value = Mock(returncode=1, stdout="missing")
+        with patch.object(start_bot, "prepare") as install, \
+                patch.object(start_bot.subprocess, "Popen") as launch, patch("sys.stderr"):
+            self.assertEqual(start_bot.main(["--check"]), 1)
+            install.assert_not_called()
+            launch.assert_not_called()
 
     def test_new_environment_and_missing_pip(self):
         self.python.unlink()

@@ -46,67 +46,42 @@ def prepare(root, notify=lambda message: None):
     return python
 
 
-def main():
-    check = "--check" in sys.argv
-    notice = None
-
-    def notify(message):
-        nonlocal notice
-        if sys.stdout:
-            print(message, flush=True)
-        elif notice is None and not check:
-            # A separate process keeps the progress window responsive during pip.
-            notice = subprocess.Popen(
-                [str(Path(sys.base_prefix) / "python.exe"), "-I", "-B", str(Path(__file__).resolve()), "--progress"],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW)
-
+def main(args=None):
+    args = sys.argv[1:] if args is None else args
+    mode = args[0] if args else "--run"
+    if mode not in ("--install", "--run", "--check"):
+        return 2
     try:
-        for relative in ("gui_tool.py", "requirements.txt", "web/dist/index.html"):
+        for relative in ("gui_tool.py", "web/dist/index.html"):
             if not (ROOT / relative).is_file():
                 raise RuntimeError("Thiếu " + relative + ". Hãy giữ đầy đủ thư mục tool.")
-        python = prepare(ROOT, notify)
-        if check:
-            require(run(ROOT, python, "-c", "import sys; sys.path.insert(0,'.'); import gui_tool"),
-                    "Không nạp được giao diện.")
-            notify("OK")
+        if mode == "--install":
+            if not (ROOT / "requirements.txt").is_file():
+                raise RuntimeError("Thiếu requirements.txt trong thư mục tool.")
+            python = prepare(ROOT, lambda message: print(message, flush=True))
         else:
-            subprocess.Popen([str(python.with_name("pythonw.exe")), "-E", "-s", "-B", "gui_tool.py"],
+            python = ROOT / ".venv" / "Scripts" / "python.exe"
+        gui_python = python.with_name("pythonw.exe")
+        if not python.is_file() or not gui_python.is_file():
+            raise RuntimeError("Chưa có môi trường Python cho tool.")
+        require(run(ROOT, python, "-c", "import sys; sys.path.insert(0,'.'); import gui_tool"),
+                "Không nạp được giao diện.")
+        if mode == "--run":
+            subprocess.Popen([str(gui_python), "-E", "-s", "-B", "gui_tool.py"],
                              cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            print("OK", flush=True)
         return 0
     except (OSError, RuntimeError) as exc:
         message = str(exc)
+        if mode != "--install":
+            message = "Hãy chạy 01 - Cai thu vien.cmd trong thư mục chay, sau đó mở lại file 02.\n\n" + message
         if sys.stderr:
             print(message, file=sys.stderr)
-        if not check:
+        if mode == "--run":
             ctypes.windll.user32.MessageBoxW(None, message, "TFT Auto Bot", 0x10)
         return 1
-    finally:
-        if notice:
-            notice.stdin.close()
-
-
-def progress():
-    import threading
-    import tkinter as tk
-    from tkinter import ttk
-    root = tk.Tk()
-    root.title("TFT Auto Bot")
-    root.resizable(False, False)
-    ttk.Label(root, text="Đang chuẩn bị thư viện cho TFT Auto Bot…\nLần đầu có thể mất vài phút.",
-              padding=20, font=("Segoe UI", 11)).pack()
-    bar = ttk.Progressbar(root, mode="indeterminate")
-    bar.pack(fill="x", padx=20, pady=(0,20))
-    bar.start()
-    def wait_for_parent():
-        sys.stdin.buffer.read(1)
-        root.after(0, root.destroy)
-    threading.Thread(target=wait_for_parent, daemon=True).start()
-    root.mainloop()
 
 
 if __name__ == "__main__":
-    if "--progress" in sys.argv:
-        progress()
-    else:
-        sys.exit(main())
+    sys.exit(main())

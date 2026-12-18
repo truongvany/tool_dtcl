@@ -2,16 +2,19 @@
 
 Giao diện React chạy trong cửa sổ Qt WebEngine của `gui_tool.py`. Bản dựng trong `web/dist` chạy ngoại tuyến, không cần máy chủ, Node.js hay trình duyệt bên ngoài. Giữ cả thư mục này khi sao chép tool. Khi mở, bot chờ bạn quét thiết bị, bấm **Bắt đầu** và xác nhận.
 
-## Mở tool và tự cài thư viện
+## Cài đặt và mở tool
 
-Tải toàn bộ dự án bằng **Code → Download ZIP**, giải nén rồi nhấp đúp **TFT Auto Bot.cmd** ở thư mục gốc. Shortcut Windows `.lnk` chỉ dùng trên máy đã tạo nó và không đi kèm bản tải về. Khi chép sang máy khác, dùng tệp `TFT Auto Bot.cmd` và giữ `start_bot.py`, `requirements.txt`, mã nguồn, các ảnh nhận diện cùng thư mục `web/dist`. Bỏ qua `.venv` và shortcut cũ.
+Tải toàn bộ dự án, giải nén rồi mở thư mục `chay`. Máy cần Python 3.11 64-bit có Python Launcher hoặc lệnh `python` trong PATH.
 
-Máy cần Python 3.11 64-bit kèm Python Launcher hoặc lệnh `python` trong PATH. Trình mở tự tạo `.venv` khi thiếu, kiểm tra các thư viện và gọi pip theo `requirements.txt` nếu kiểm tra thất bại. Lần đầu có thể cần mạng và mất vài phút. Khi đã đủ thư viện, tool mở ngoại tuyến. Trình mở không cài Python, giả lập hay chương trình Tesseract OCR.
+1. **01 - Cai thu vien.cmd** dùng khi cài lần đầu hoặc khi thiếu thư viện. File này tạo `.venv` nếu cần, cài thư viện theo `requirements.txt`, kiểm tra rồi dừng. Lần đầu có thể cần mạng và mất vài phút.
+2. **02 - Chay TFT Auto Bot.cmd** dùng mỗi lần muốn mở giao diện. File này không chạy pip. Nếu thiếu môi trường hoặc thư viện, chạy lại file 01. Bot chờ bạn bấm **Bắt đầu** trên từng máy.
 
-Để kiểm tra và bổ sung thư viện mà không mở giao diện, chạy trong PowerShell tại thư mục tool.
+Giữ thư mục `chay` trong thư mục dự án cạnh `start_bot.py`, `requirements.txt`, `gui_tool.py` và `web`. Khi chuyển máy, bỏ qua `.venv` và shortcut cũ. Hai file không cài Python, giả lập hay chương trình Tesseract OCR.
+
+Để kiểm tra thư viện mà không cài đặt hoặc mở giao diện, chạy từ thư mục dự án trong PowerShell.
 
 ```powershell
-& '.\TFT Auto Bot.cmd' --check
+& '.\chay\02 - Chay TFT Auto Bot.cmd' --check
 ```
 
 ## Điều khiển từng máy
