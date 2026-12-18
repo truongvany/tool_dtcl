@@ -8,6 +8,54 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 with np.load(HERE / "account_markers.npz", allow_pickle=False) as _file:
     MARKERS = dict(_file)
+with np.load(HERE / "pengu_markers.npz", allow_pickle=False) as _file:
+    PENGU = dict(_file)
+
+
+def lobby_overlay(frame, previous=None):
+    """Check modal controls before the CHƠI button visible behind them."""
+    h, w = frame.shape[:2]
+    if not 1.6 < w/h < 1.9:
+        return None, None
+    gray = cv2.cvtColor(cv2.resize(frame, (960, 540), interpolation=cv2.INTER_AREA),
+                        cv2.COLOR_BGR2GRAY)
+
+    def find(key, box, threshold=.80, scales=(1, .96, 1.04)):
+        x, y, right, bottom = box
+        for scale in scales:
+            tile = PENGU[key]
+            if scale != 1:
+                tile = cv2.resize(tile, None, fx=scale, fy=scale)
+            scores = cv2.matchTemplate(gray[y:bottom, x:right], tile, cv2.TM_CCOEFF_NORMED)
+            _, peak, _, (dx, dy) = cv2.minMaxLoc(scores)
+            if peak >= threshold:
+                return (round((x+dx+tile.shape[1]//2)*w/960),
+                        round((y+dy+tile.shape[0]//2)*h/540))
+
+    close = find("news_close", (810,20,945,125), .84)
+    if close and find("news_details", (65,425,365,535), .76):
+        return "news_close", close
+    if find("confirm_title", (305,155,660,250), .74):
+        tick = find("confirm_tick", (493,274,630,380))
+        return ("pengu_skip_ok", tick) if tick else ("pengu_wait", None)
+    if find("skip_title", (390,78,860,182), .75):
+        return "pengu_skip", find("skip", (415,330,635,456))
+    if find("journey", (25,0,315,90), .76):
+        return "pengu_map", find("skip_icon", (854,32,960,134))
+    if find("win", (305,75,662,204), .77) and find("points", (285,300,665,418), .74):
+        return "pengu_continue", find("resume", (363,412,605,538))
+    if find("choncc", (472,277,635,369)) and find("card", (458,122,655,298)):
+        return "pengu_loading", None
+    scales = (1, .96, 1.04, 1.09, 1.14, 1.20, 1.27)
+    jump = find("jump", (156,343,460,531), .82, scales)
+    if jump and find("audio", (8,52,390,216), .72, scales):
+        return "pengu_jump", jump
+    if (previous in ("pengu_loading", "pengu_clear") or find("opponent", (823,68,960,201), .76)) and (
+            find("fight", (826,303,960,460), .75) or find("tip", (505,425,836,540), .74)):
+        if previous not in ("pengu_clear", "pengu_settings"):
+            return "pengu_clear", (round(.47*w), round(.57*h))
+        return "pengu_settings", find("gear", (753,0,877,86))
+    return None, None
 
 
 def loading_screen(frame):
@@ -62,7 +110,7 @@ def menu_target(frame):
 
     if locate("settings_title", 65, 40, 228, 113, .82):
         if locate("general", 69, 111, 229, 177, .78):
-            pos = locate("logout", 245, 168, 489, 225, .88)
+            pos = locate("logout", 245, 168, 489, 225, .80)
             if pos:
                 return "logout", pos
         return "menu_unknown", None

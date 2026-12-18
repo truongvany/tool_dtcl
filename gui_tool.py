@@ -3,10 +3,10 @@ import importlib
 import json
 import os
 from pathlib import Path
+from queue import SimpleQueue
 import sys
 import threading
 import time
-import uuid
 
 from PySide6.QtCore import QObject, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QColor
@@ -15,18 +15,21 @@ from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 import tool
+from account_excel import WorkbookError, import_workbook, export_workbook
 from account_flow import Handoff
-from roster import Roster, account_label, history, parse_names, plan, start_run, update_run, roster_id, scan_accounts
+from roster import (Roster, account_label, account_password, claim_next_excel_account,
+                    delete_runs, history, parse_names, plan, reopen_run, start_run,
+                    start_generated_runs, start_imported_run, update_run, roster_id,
+                    scan_accounts)
 
 HERE = Path(__file__).resolve().parent
 ENTRY = HERE / "web" / "dist" / "index.html"
 
 
-class LimitGate(threading.Event):
-    def __init__(self, games):
-        super().__init__()
-        self.games = games
-        self.limit = None
+def match_target(value):
+    if type(value) is not int or not 1 <= value <= 999999999:
+        raise ValueError("Số trận phải là số nguyên dương, tối đa 9 chữ số.")
+    return value
 
 
 class Bridge(QObject):
@@ -38,6 +41,7 @@ class Bridge(QObject):
         self.devices = []
         self.running = set()
         self.cancel = {}
+        self.pauses = {}
         self.logout_pending = set()
         self.logging_out = set()
         self.session_signature = None
@@ -46,6 +50,9 @@ class Bridge(QObject):
         self.dirty = False
         self.account_file = None  # Only explicit legacy imports use a file.
         self.active_runs = {}
+        self.excel_lock = threading.Lock()
+        self.excel_busy = False
+        self.limit_requests = {}
         self.gates = {}
         self.roster = None
         self.received.connect(self.deliver, Qt.QueuedConnection)
@@ -53,11 +60,15 @@ class Bridge(QObject):
     @Slot(object)
     def deliver(self, event):
         device = event.get("device")
-        if event["kind"] == "devices":
+        if event["kind"] == "excel":
+            self.excel_busy = False
+        elif event["kind"] == "devices":
             self.scanning = False
             self.devices = list(dict.fromkeys(event["devices"]))
             event["devices"] = self.devices
             event["personalLimits"] = {d:self.device_limits[d] for d in self.devices if d in self.device_limits}
+        elif event["kind"] == "limit" and event["limit"] > 0:
+            self.device_limits[device] = event["limit"]
         elif event["kind"] == "phase":
             wake = event.pop("wake", None)
             if device in self.cancel and self.cancel[device].is_set():
@@ -69,7 +80,9 @@ class Bridge(QObject):
             self.gates.pop(device, None)
             self.running.discard(device)
             self.active_runs.pop(device, None)
+            self.limit_requests.pop(device, None)
             self.cancel.pop(device, None)
+            self.pauses.pop(device, None)
             self.logging_out.discard(device)
             if device in self.logout_pending:
                 self.logout_pending.remove(device)
@@ -89,24 +102,28 @@ class Bridge(QObject):
             event = dict(kind="devices", devices=[], error=str(exc))
         self.received.emit(event)
 
-    def confirm_limit(self, bot):
-        gate = LimitGate(bot.sotran)
-        bot.log("Kiểm tra số trận trong TFT, nhập mục tiêu rồi bấm Xác nhận.")
-        self.received.emit(dict(kind="phase", device=bot.port, status="Chờ số trận",
-                                gate=uuid.uuid4().hex, wake=gate, suggested=bot.gioi_han_tran))
-        while not gate.wait(.15):
-            if tool.should_stop(bot):
-                return None
-        if tool.should_stop(bot):
-            return None
-        self.received.emit(dict(kind="limit", device=bot.port, limit=gate.limit))
-        return gate.limit
+    def on_tribute(self, bot):
+        task = bot.config.get("progress_key")
+        if task:
+            update_run(task, bot.sotran, "Đang chạy", bot.gioi_han_tran)
+        self.received.emit(dict(kind="limit", device=bot.port, limit=bot.gioi_han_tran,
+                                games=bot.sotran, manual=bool(bot.config.get("manual_limit"))))
+
+    def claim_next_excel(self, device):
+        with self.excel_lock:
+            nxt = claim_next_excel_account(device, set(self.active_runs.values()))
+            if nxt:
+                self.active_runs[device] = nxt[0]
+            return nxt
 
     def worker(self, device, index, config):
         cancelled = config["stop_event"]
         individual = config.get("individual", False)
         roster = self.roster
-        task = config.get("progress_key")
+        local_cfg = dict(config)
+        default_limit = local_cfg.get("default_limit", local_cfg.get("gioi_han_tran", 20))
+        task = local_cfg.get("progress_key")
+        completed_excel = False
         bot = None
         last_count = None
         def log(text):
@@ -119,23 +136,62 @@ class Bridge(QObject):
                                     text=text.removeprefix(f"[TAB {index} - {device}] "), games=bot.sotran))
         try:
             status = "Đã dừng"
-            if not roster:
-                bot = tool.AutoBot(device, index, log_callback=log, config=config)
+            next_creds = None
+            while not roster and not tool.STOP_BOT and not cancelled.is_set():
+                bot = tool.AutoBot(device, index, log_callback=log, config=local_cfg)
                 if task:
                     bot._restore()
+                if next_creds:
+                    flow = Handoff(bot, self.received.emit)
+                    if not flow.login(credentials=next_creds) or tool.should_stop(bot):
+                        break
+                    flow.phase("Đang chạy")
+                    next_creds = None
+                elif local_cfg.get("excel_credentials"):
+                    creds = local_cfg.pop("excel_credentials")
+                    flow = Handoff(bot, self.received.emit)
+                    if not flow.logout() or tool.should_stop(bot):
+                        break
+                    if not flow.login(credentials=creds) or tool.should_stop(bot):
+                        break
+                    flow.phase("Đang chạy")
                 resume_logout = bool(task and bot.sotran >= bot.gioi_han_tran)
                 if not resume_logout and not tool.should_stop(bot):
                     bot.chay_tu_choi()
-                if bot.sotran >= bot.gioi_han_tran and not tool.should_stop(bot):
-                    if not individual:
-                        status = "done"
-                    else:
-                        if task:
-                            update_run(task, bot.sotran, "Đang đăng xuất", bot.gioi_han_tran)
-                            self.received.emit(dict(kind="history"))
-                        if Handoff(bot, self.received.emit).logout(resume_logout) and not tool.should_stop(bot):
-                            bot.log("done · Đã đăng xuất và dừng máy.")
-                            status = "done"
+                if bot.sotran < bot.gioi_han_tran or tool.should_stop(bot):
+                    break
+                completed_excel = bool(local_cfg.get("excel_account"))
+                if task:
+                    update_run(task, bot.sotran, "done" if completed_excel else "Đang đăng xuất",
+                               bot.gioi_han_tran)
+                    self.received.emit(dict(kind="history"))
+                if not Handoff(bot, self.received.emit).logout(resume_logout) or tool.should_stop(bot):
+                    break
+                if task:
+                    update_run(task, bot.sotran, "done", bot.gioi_han_tran)
+                    self.received.emit(dict(kind="history"))
+                nxt = self.claim_next_excel(device) if local_cfg.get("auto_excel_chain") else None
+                if not nxt:
+                    bot.log("done · Đã đăng xuất và dừng máy.")
+                    status = "done"
+                    break
+                next_key, next_name, next_games, next_target, next_secret = nxt
+                task = next_key
+                completed_excel = False
+                last_count = None
+                local_cfg = {**local_cfg, "progress_key": next_key, "label": next_name,
+                             "saved_games": next_games, "excel_account": True,
+                             "gioi_han_tran": next_target or default_limit}
+                local_cfg.pop("manual_limit", None)
+                if "limit_requests" in local_cfg:
+                    q = SimpleQueue()
+                    local_cfg["limit_requests"] = q
+                    self.limit_requests[device] = (next_name, q)
+                self.received.emit(dict(kind="label", device=device, name=next_name))
+                self.received.emit(dict(kind="limit", device=device, limit=local_cfg["gioi_han_tran"],
+                                        games=next_games, manual=False))
+                self.received.emit(dict(kind="history"))
+                next_creds = (next_name, next_secret)
             while roster and not tool.STOP_BOT and not cancelled.is_set():
                 job = roster.current(device)
                 if not job:
@@ -173,7 +229,8 @@ class Bridge(QObject):
             status = "Lỗi"
         if task:
             try:
-                update_run(task, bot.sotran if bot else 0, status)
+                update_run(task, bot.sotran if bot else config.get("saved_games", 0),
+                           "done" if completed_excel else status)
             except Exception as exc:
                 status = "Lỗi lưu tiến độ"
                 self.received.emit(dict(kind="log", device=device, time=time.strftime("%H:%M:%S"),
@@ -217,6 +274,60 @@ class Bridge(QObject):
     def account_text(self):
         return scan_accounts(self.account_file)["text"] if self.account_file else ""
 
+    def excel_worker(self, path, rows, include):
+        try:
+            if rows is None:
+                added, skipped = import_workbook(path)
+                message = f"Đã lưu {added} tài khoản. Bỏ qua {skipped} dòng trùng, giữ dữ liệu cũ."
+            else:
+                count = export_workbook(path, rows, include)
+                message = f"Đã xuất {count} dòng vào {Path(path).name}."
+        except WorkbookError as exc:
+            message = str(exc)
+        except PermissionError:
+            message = "Không ghi được file. Hãy đóng file Excel đang mở hoặc chọn vị trí khác."
+        except Exception:
+            message = "Không xử lý được file Excel. Kiểm tra định dạng và quyền ghi."
+        self.received.emit(dict(kind="excel", message=message))
+
+    def excel_dialog(self, data):
+        if self.excel_busy:
+            raise ValueError("Đang xử lý một file Excel.")
+        rows = None
+        include = data.get("includePasswords") is True
+        if data["op"] == "import_excel":
+            path, _ = QFileDialog.getOpenFileName(self.parent(), "Nhập tài khoản", "", "Excel (*.xlsx)")
+        else:
+            keys = data.get("keys", [])
+            if not keys or len(keys) != len(set(keys)):
+                raise ValueError("Không có dữ liệu để xuất.")
+            current = {r["key"]: r for r in history(set(self.active_runs.values()))}
+            if any(k not in current for k in keys):
+                raise ValueError("Danh sách đã thay đổi. Hãy xuất lại.")
+            rows = [current[k] for k in keys]
+            group = data["group"]
+            states = {"Chưa chạy": 6, "Tạm dừng": 5, "Đã dừng": 3, "done": 2}
+            for row in rows:
+                pause = self.pauses.get(row["device"])
+                if row["active"] and row["status"] == "Đang chạy" and (tool.PAUSE_BOT or (pause and pause.is_set())):
+                    row["status"] = "Tạm dừng"
+                status = row["status"]
+                actual = 4 if status.startswith("Lỗi") else states.get(status, 1)
+                if group and group != actual:
+                    raise ValueError("Trạng thái tài khoản vừa thay đổi. Hãy xuất lại theo bộ lọc mới.")
+            names = ("tat-ca", "dang-chay", "hoan-tat", "da-dung", "loi", "tam-dung", "chua-chay")
+            filename = "tai-khoan-" + names[group] + time.strftime("-%Y%m%d-%H%M%S.xlsx")
+            path, _ = QFileDialog.getSaveFileName(self.parent(), "Xuất tài khoản", filename, "Excel (*.xlsx)")
+            if path and not path.lower().endswith(".xlsx"):
+                path += ".xlsx"
+                if Path(path).exists():
+                    raise ValueError("Tên file đã tồn tại. Hãy chọn tên khác.")
+        if not path:
+            return False
+        self.excel_busy = True
+        threading.Thread(target=self.excel_worker, args=(path, rows, include), daemon=True).start()
+        return True
+
     @Slot(str, result=str)
     def request(self, raw):
         try:
@@ -241,6 +352,28 @@ class Bridge(QObject):
             return self.account_text()
         if op == "history":
             return history(set(self.active_runs.values()))
+        if op in ("import_excel", "export_excel"):
+            return self.excel_dialog(data)
+        if op == "reveal_password":
+            return account_password(data["key"])
+        if op == "reopen_account":
+            if self.excel_busy:
+                raise ValueError("Hãy chờ xử lý xong file Excel.")
+            next_status = reopen_run(data.get("key"), set(self.active_runs.values()))
+            self.deliver(dict(kind="history"))
+            return next_status
+        if op == "delete_accounts":
+            if self.excel_busy:
+                raise ValueError("Hãy chờ xử lý xong file Excel trước khi xóa.")
+            keys = data.get("keys")
+            if data.get("confirmed") is not True or not isinstance(keys, list):
+                raise ValueError("Hãy xác nhận trước khi xóa tài khoản.")
+            all_rows = data.get("all") is True
+            if not all_rows and len(keys) != 1:
+                raise ValueError("Chọn một tài khoản hoặc toàn bộ danh sách.")
+            count = delete_runs(keys, set(self.active_runs.values()), all_rows=all_rows)
+            self.deliver(dict(kind="history"))
+            return count
         if op == "scan_accounts":
             return scan_accounts(self.account_file)
         if op == "plan":
@@ -269,18 +402,29 @@ class Bridge(QObject):
         if op == "ack":
             device = data["device"]
             gate = self.gates.get(device)
-            if not gate or gate[0] != data["gate"] or tool.PAUSE_BOT or tool.STOP_BOT:
+            if (not gate or gate[0] != data["gate"] or tool.PAUSE_BOT or tool.STOP_BOT
+                    or (device in self.pauses and self.pauses[device].is_set())):
                 raise ValueError("Lượt chờ đã thay đổi hoặc đang tạm dừng.")
-            if isinstance(gate[1], LimitGate):
-                value = str(data.get("limit", ""))
-                if not value.isascii() or not value.isdecimal() or len(value)>9 or int(value)<=gate[1].games:
-                    raise ValueError("Mục tiêu phải lớn hơn số trận đã hoàn thành.")
-                limit = int(value)
-                if device in self.active_runs:
-                    update_run(self.active_runs[device], gate[1].games, "Đang chạy", limit)
-                self.device_limits[device] = gate[1].limit = limit
             self.gates.pop(device)
             gate[1].set()
+            return
+        if op == "set_limit":
+            request = self.limit_requests.get(device)
+            if (not request or request[0] != data.get("label") or tool.STOP_BOT
+                    or self.cancel[device].is_set()):
+                raise ValueError("Lượt chạy đã thay đổi hoặc máy đã dừng.")
+            request[1].put(match_target(data.get("limit")))
+            return
+        if op == "pause_device":
+            event = self.pauses.get(device)
+            if (event is None or self.cancel[device].is_set() or tool.STOP_BOT
+                    or tool.PAUSE_BOT or type(data.get("paused")) is not bool):
+                raise ValueError("Máy đã dừng hoặc cả nhóm đang tạm dừng.")
+            if data["paused"]:
+                event.set()
+            else:
+                event.clear()
+            self.deliver(dict(kind="pause_device", device=device, paused=event.is_set()))
             return
         if op == "logout" or (op == "stop" and device):
             if not device or self.scanning:
@@ -353,6 +497,12 @@ class Bridge(QObject):
             if not direct and (self.dirty or data.get("signature") != plan(names, limit)["signature"]):
                 raise ValueError("acc.txt đã thay đổi. Kiểm tra danh sách và xác nhận lại.")
             targets = [device] if device else self.devices
+            manual = data.get("manualLimits", {})
+            if not isinstance(manual, dict) or any(d not in targets for d in manual):
+                raise ValueError("Hãy kiểm tra máy cần đặt số trận.")
+            manual = {d: match_target(n) for d, n in manual.items()}
+            if manual and (not direct or config.get("label")):
+                raise ValueError("Chỉ đặt số trận thử nghiệm trước khi bắt đầu lượt mới.")
             if self.running - self.logging_out:
                 if self.session_signature != roster_id(names):
                     raise ValueError("Danh sách tài khoản đã thay đổi. Hãy kết thúc phiên trước.")
@@ -366,24 +516,53 @@ class Bridge(QObject):
                 raise ValueError("Không còn tài khoản chưa giao cho máy này.")
             if not self.running:
                 tool.STOP_BOT = tool.PAUSE_BOT = False
-            if config.get("label"):
+            generated = {}
+            if data.get("excelKey"):
+                if not direct or not device or config.get("label"):
+                    raise ValueError("Hãy chọn đúng một máy cho tài khoản Excel.")
+                key = data["excelKey"]
+                name, games, saved_limit = start_imported_run(
+                    key, device, set(self.active_runs.values()), manual.get(device))
+                secret = account_password(key)
+                config.update(label=name, progress_key=key, saved_games=games,
+                              excel_account=True, excel_credentials=(name, secret))
+                if saved_limit:
+                    config["gioi_han_tran"] = limit = saved_limit
+                self.active_runs[device] = key
+            elif config.get("label"):
                 key, saved_limit = start_run(config["label"], device)
                 if saved_limit:
                     config["gioi_han_tran"] = limit = saved_limit
                 config["progress_key"] = key
                 self.active_runs[device] = key
-            if device and direct:
-                config["confirm_limit"] = self.confirm_limit
+            elif direct:
+                generated = start_generated_runs(
+                    {d: i for i, d in enumerate(self.devices, 1) if d in assigned}, manual)
+                self.active_runs.update({d: run[0] for d, run in generated.items()})
+            if direct:
+                config["on_tribute"] = self.on_tribute
             elif device:
                 self.device_limits[device] = limit
             self.running.update(assigned)
             self.deliver(dict(kind="start", devices=self.devices, targets=targets, assigned=assigned,
-                              individual=bool(device), limit=limit, label=config.get("label"),
+                              individual=bool(device), autoTribute=direct, limit=limit, label=config.get("label"),
+                              savedGames=config.get("saved_games", 0),
+                              labels={d: run[1] for d, run in generated.items()}, manualLimits=manual,
                               total=len(names), completed=len(self.roster.data["done"]) if names else 0))
             for i, d in enumerate(self.devices, 1):
                 if d in assigned:
                     self.cancel[d] = threading.Event()
-                    local = {**config, "stop_event": self.cancel[d], "individual": bool(device)}
+                    self.pauses[d] = threading.Event()
+                    local = {**config, "stop_event": self.cancel[d],
+                             "pause_event": self.pauses[d], "individual": bool(device),
+                             "default_limit": limit, "auto_excel_chain": direct}
+                    if d in generated:
+                        local["progress_key"], local["label"] = generated[d]
+                    if d in manual:
+                        local["manual_limit"] = local["gioi_han_tran"] = manual[d]
+                    if direct:
+                        local["limit_requests"] = SimpleQueue()
+                        self.limit_requests[d] = (local["label"], local["limit_requests"])
                     threading.Thread(target=self.worker, args=(d, i, local), daemon=True).start()
             return
         raise ValueError("Không thể thực hiện thao tác này.")
@@ -419,6 +598,10 @@ class App(QWebEngineView):
         self.load(QUrl.fromLocalFile(str(ENTRY)))
 
     def closeEvent(self, event):
+        if self.bridge.excel_busy:
+            QMessageBox.information(self, "TFT Auto Bot", "Hãy chờ xử lý xong file Excel trước khi đóng.")
+            event.ignore()
+            return
         messages = []
         if self.bridge.running:
             messages.append("Dừng tất cả máy đang chạy?")

@@ -1,21 +1,25 @@
 @echo off
 setlocal
-title TFT Auto Bot
-pushd "%~dp0.." || exit /b 1
-if not exist ".venv\Scripts\python.exe" goto missing
-if not exist ".venv\Scripts\pythonw.exe" goto missing
-if not exist "start_bot.py" goto missing
-if /i "%~1"=="--check" goto check
-start "" ".venv\Scripts\pythonw.exe" -I -B -X utf8 "start_bot.py" --run
-goto finish
-:check
-".venv\Scripts\python.exe" -I -B -X utf8 "start_bot.py" --check
-:finish
-set "result=%errorlevel%"
-popd
-exit /b %result%
-:missing
-echo Hay chay "01 - Cai thu vien.cmd" truoc, sau do mo lai file 02.
+cd /d "%~dp0.." || exit /b 1
+if not exist "web\dist\index.html" (
+    echo Thieu giao dien web\dist. Hay tai lai day du repo.
+    goto fail
+)
+if not exist ".venv\Scripts\pythonw.exe" goto install
+".venv\Scripts\python.exe" -B -c "import gui_tool, openpyxl, PIL, cv2, numpy, pytesseract" >nul 2>&1
+if not errorlevel 1 goto launch
+
+:install
+call "chay\01 - Cai thu vien.cmd" --auto || goto fail
+
+:launch
+if /i "%~1"=="--check" (
+    echo OK - TFT Auto Bot
+    exit /b 0
+)
+start "" ".venv\Scripts\pythonw.exe" -B "gui_tool.py" || goto fail
+exit /b 0
+
+:fail
 if /i not "%~1"=="--check" pause
-popd
 exit /b 1

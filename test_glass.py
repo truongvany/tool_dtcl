@@ -79,10 +79,6 @@ class GlassTests(unittest.TestCase):
         self.snap("home")
         self.click("header [role=radio]", 1)
         self.wait(lambda: self.js("!!document.querySelector('.fields')"))
-        self.js("""(()=>{let e=document.querySelector('.field input');
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'3');
-          e.dispatchEvent(new Event('input',{bubbles:true}))})()""")
-        self.wait(lambda: self.js("document.querySelector('footer').innerText.includes('3 trận')"))
         self.click("header [role=radio]", 2)
         self.wait(lambda: self.js("!!document.querySelector('.history')"))
         self.click("header [role=radio]", 0)
@@ -100,6 +96,8 @@ class GlassTests(unittest.TestCase):
         release = threading.Event()
 
         def simulate(bot):
+            bot.gioi_han_tran = 3
+            bot.config["on_tribute"](bot)
             bot.sotran = bot.tab_index
             bot.log("Đang nhận diện màn hình.")
             bot.log("Đang trong trận")
@@ -166,6 +164,39 @@ class GlassTests(unittest.TestCase):
         self.b.dispatch(dict(op="start", device=device, devices=self.devices, config=config,
                              direct=True, label=name, confirmed=True))
 
+    def test_tribute_updates_named_run_and_machine(self):
+        self.w.show()
+        self.wait(lambda: self.js("!!document.querySelector('.scanRow button:enabled')"), 40)
+        self.click(".scanRow button")
+        self.wait(lambda: self.js("document.querySelectorAll('.device').length===2"))
+        device = self.devices[1]
+        def screen(bot):
+            if bot.gioi_han_tran == 11:
+                bot.stop_event.set()
+            return "choi", (774, 467)
+        with patch.object(tool.AutoBot, "_screen", screen), \
+             patch.object(tool.AutoBot, "_tribute_progress", return_value=9):
+            self.direct_start(device, "TestUser")
+            self.wait(lambda: not self.b.running)
+        row = self.b.dispatch({"op":"history"})[0]
+        self.assertEqual((row["games"], row["target"]), (0, 11))
+        self.assertEqual(self.b.device_limits, {device: 11})
+        self.wait(lambda: self.js("document.querySelectorAll('.progress')[1].innerText.includes('/ 11 trận')"))
+        self.assertFalse(self.js("!!document.querySelector('.roomCount')"))
+        with patch.object(tool.AutoBot, "_screen", return_value=("choi", (774, 467))), \
+             patch.object(tool.AutoBot, "_tribute_progress", return_value=20), \
+             patch.object(gui.Handoff, "logout", return_value=True):
+            self.direct_start(device, "AlreadyDone")
+            self.wait(lambda: not self.b.running)
+        row = self.b.dispatch({"op":"history"})[0]
+        self.assertEqual((row["games"], row["target"], row["status"]), (0, 0, "done"))
+        self.assertEqual(self.b.device_limits, {device: 11})
+        self.wait(lambda: self.js("document.querySelectorAll('.progress')[1].innerText.includes('Đã đủ 20/20')"))
+        self.assertIn("Sẵn sàng", self.js("document.querySelectorAll('.progress')[0].innerText"))
+        self.click("header [role=radio]", 2)
+        self.wait(lambda: self.js("document.querySelector('.historyRow')?.innerText.includes('Đã đủ 20/20')"))
+        self.assertEqual(self.js("document.querySelector('.historyTotal strong').innerText"), "0")
+
     def test_named_login_saves_done_after_logout(self):
         self.b.account_file.write_text("OldUser",encoding="utf8")
         self.w.show()
@@ -188,10 +219,10 @@ class GlassTests(unittest.TestCase):
                 self.wait(lambda: self.js("document.querySelector('.assignment b')?.innerText==='Nau#VN'"))
                 self.click("header [role=radio]",2)
                 self.wait(lambda:self.js("document.querySelector('.historyRow')?.innerText.includes('Nau#VN')"))
-                self.assertNotIn("done",self.js("document.querySelector('.historyRow').innerText"))
+                self.assertNotIn("Hoàn tất",self.js("document.querySelector('.historyRow').innerText"))
                 release.set()
                 self.wait(lambda: not self.b.running)
-                self.wait(lambda:self.js("document.querySelector('.historyRow')?.innerText.includes('done')"))
+                self.wait(lambda:self.js("document.querySelector('.historyRow')?.innerText.includes('Hoàn tất')"))
                 self.snap("account_history")
                 rows=gui.Bridge(None).dispatch({"op":"history"})
                 self.assertEqual([(r["name"],r["device"],r["games"],r["status"]) for r in rows],
@@ -227,7 +258,7 @@ class GlassTests(unittest.TestCase):
             self.click("[role=alertdialog] button",1)
             self.wait(lambda: len(received)==2 and not self.b.running)
         self.assertEqual(received,dict.fromkeys(self.devices,20))
-        self.wait(lambda: self.js("document.querySelector('footer').innerText.includes('20 trận')"))
+        self.wait(lambda: self.js("document.querySelector('footer').innerText.includes('Tri Ân')"))
 
     def test_individual_limit_logs_out_current_account_without_roster(self):
         self.b.devices = self.devices
@@ -257,10 +288,9 @@ class GlassTests(unittest.TestCase):
         released={d:threading.Event() for d in self.devices}
         games,logouts={},[]
         def play(bot):
-            goal = bot.config["confirm_limit"](bot)
-            if goal is None:
-                return
+            goal = 2 if bot.port==first else 5
             bot.gioi_han_tran = goal
+            bot.config["on_tribute"](bot)
             games[bot.port]=goal
             released[bot.port].wait(40)
             bot.sotran=bot.gioi_han_tran
@@ -271,24 +301,14 @@ class GlassTests(unittest.TestCase):
         def confirm(index,n):
             self.click(".runOne",index)
             self.click("[role=alertdialog] button",1)
-            self.wait(lambda:self.js("!!document.querySelector('.roomCount input')"))
-            self.assertEqual(self.js("document.querySelector('.roomCount input').value"),"20")
-            for value in ("", "0", "-1", "1.5", "abc", str(n)):
-                self.js("""(()=>{const el=document.querySelector('.roomCount input');
-                  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,%s);
-                  el.dispatchEvent(new Event('input',{bubbles:true}))})()""" % json.dumps(value))
-                if value!=str(n):
-                    self.wait(lambda:self.js("document.querySelector('.assignment button').disabled"))
-                    self.assertNotIn(self.devices[index], games)
-            self.snap("room_count")
-            self.click(".assignment button")
-            self.wait(lambda:self.devices[index] in games)
+            self.wait(lambda:games.get(self.devices[index])==n)
+            self.assertFalse(self.js("!!document.querySelector('.roomCount input')"))
         with patch.object(gui.Handoff,"login",return_value=True), \
              patch.object(gui.Handoff,"logout",logout),patch.object(tool.AutoBot,"chay_tu_choi",play):
             try:
                 confirm(0,2)
                 self.assertEqual(self.b.running,{first})
-                self.assertIn("20 trận",self.js("document.querySelector('footer').innerText"))
+                self.assertIn("Tri Ân",self.js("document.querySelector('footer').innerText"))
                 confirm(1,5)
                 self.assertEqual(games,{first:2,second:5})
                 self.assertIn("/ 2 trận",self.js("document.querySelectorAll('.progress')[0].innerText"))
@@ -296,12 +316,6 @@ class GlassTests(unittest.TestCase):
                 released[first].set()
                 self.wait(lambda:self.b.running=={second})
                 self.assertEqual(logouts,[first])
-                self.snap("personal_limits")
-                self.click(".runOne",0)
-                self.click("[role=alertdialog] button",1)
-                self.wait(lambda:self.js("document.querySelector('.roomCount input')?.value==='2'"))
-                self.click(".endOne",0)
-                self.wait(lambda:self.b.running=={second})
                 released[second].set()
                 self.wait(lambda:not self.b.running)
                 self.assertEqual(logouts,[first,second])
@@ -460,7 +474,7 @@ class GlassTests(unittest.TestCase):
             self.b.dispatch({"op":"save","text":"An hidden"})
 
     def test_account_history_colors_filters_and_layout(self):
-        rows=[dict(id=i+1,name=name,device="127.0.0.1:"+str(16416+i%2*32),
+        rows=[dict(id=i+1,key=str(i+1),name=name,device="127.0.0.1:"+str(16416+i%2*32),
                    games=games,target=goal,status=status,updated=1797583000-i*60)
               for i,(name,games,goal,status) in enumerate([
                   ("MayXanh#VN",1,3,"Đang chạy"),("GioMua",3,4,"Đang chạy"),
@@ -476,9 +490,9 @@ class GlassTests(unittest.TestCase):
             self.assertEqual(len(set(colors)),5)
             self.assertEqual(colors[0],colors[4])
             self.snap("history_dark")
-            self.click(".historyFilters button",2)
+            self.click(".historyFilters button.state2")
             self.wait(lambda:self.js("document.querySelectorAll('.historyRow').length===2"))
-            self.assertTrue(self.js("Array.from(document.querySelectorAll('.historyRow')).every(el=>el.innerText.includes('done'))"))
+            self.assertTrue(self.js("Array.from(document.querySelectorAll('.historyRow')).every(el=>el.innerText.includes('Hoàn tất'))"))
             self.click(".historyFilters button",0)
             self.w.resize(760,540)
             self.click("button[title='Sáng']")

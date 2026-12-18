@@ -36,34 +36,40 @@ class ResumeTests(unittest.TestCase):
         bot.chay_tu_choi()
         return bot
 
-    def test_confirm_before_play_then_rescan_without_prompting_twice(self):
-        events = []
-        def confirm(bot):
-            events.append("confirm")
-            return 3
-        bot = tool.AutoBot("A",1,config={"confirm_limit":confirm})
-        frames = iter([("choi",(1,1)),("loading",None),("choi",(2,2)),
-                       ("batdau",(3,3)),("batdau",(4,4))])
-        def screen():
-            frame = next(frames,None)
-            if not frame:
-                tool.STOP_BOT = True
-                return "unknown",None
-            return frame
-        bot._screen = screen
-        bot.sleep_and_check = bot.log = Mock()
-        bot.click = lambda x,y: events.append((x,y))
-        bot.chay_tu_choi()
-        self.assertEqual(events,["confirm",(2,2),(3,3)])
-        self.assertEqual(bot.gioi_han_tran,3)
+    def test_room_returns_to_lobby_and_retries_before_play(self):
+        bot = tool.AutoBot("A", 1, config={"on_tribute": Mock()})
+        bot._screen = Mock(side_effect=[
+            ("batdau", (1,1)), ("batdau", (1,1)),
+            ("dauthuong", (2,2)), ("dauthuong", (2,2)),
+            ("choi", (3,3)), ("choi", (4,4)), ("choi", (5,5)),
+            ("batdau", (6,6)), ("result", (7,7))])
+        bot.screen_img = Mock()
+        bot._tribute_progress = Mock(side_effect=[None, 19])
+        bot.log, bot.sleep_and_check, bot.click = Mock(), Mock(), Mock()
+        with patch("tribute.back_position", return_value=(10, 10)):
+            bot.chay_tu_choi()
+        self.assertEqual([c.args for c in bot.click.call_args_list],
+                         [(10,10), (10,10), (5,5), (6,6)])
+        self.assertEqual(bot.gioi_han_tran, 1)
+        self.assertEqual(bot._tribute_progress.call_count, 2)
+        bot.config["on_tribute"].assert_called_once_with(bot)
 
-    def test_already_in_room_still_requires_confirmation(self):
-        bot = tool.AutoBot("A",1,config={"confirm_limit":lambda bot:None})
-        bot._screen = Mock(side_effect=[("batdau",(3,3))])
-        bot.log = Mock()
-        bot.click = Mock()
-        bot.chay_tu_choi()
+    def test_room_back_is_bounded_and_never_starts_unverified_game(self):
+        bot = tool.AutoBot("A", 1, config={"on_tribute": Mock()})
+        bot.log, bot.sleep_and_check, bot.click = Mock(), Mock(), Mock()
+        bot.screen_img = Mock()
+        frames = iter(["batdau"]*8)
+        def screen():
+            if not next(frames, None):
+                tool.STOP_BOT = True
+            return "batdau", (3,3)
+        bot._screen = screen
+        with patch("tribute.back_position", return_value=None), patch("tool.run_adb") as adb:
+            bot.chay_tu_choi()
+        self.assertEqual(adb.call_count, 2)
+        adb.assert_called_with(["-s", "A", "shell", "input", "keyevent", "KEYCODE_BACK"])
         bot.click.assert_not_called()
+        bot.config["on_tribute"].assert_not_called()
 
     def test_independent_clocks_and_restart(self):
         self.run_frames("A", ["game"])
@@ -103,23 +109,29 @@ class ResumeTests(unittest.TestCase):
         import cv2
         import numpy as np
         bot = tool.AutoBot("loading", 1)
-        bot.chup = lambda: True
+        def capture():
+            bot.screen_img = frame
+            return True
+        bot.chup = capture
         bot._screen_size = (960, 540)
-        bot.screen_img = np.zeros((540, 960, 3), dtype=np.uint8)
+        frame = np.zeros((540, 960, 3), dtype=np.uint8)
         tile = bot._resize_template(cv2.imread("dauthuong.png"))
         h, w = tile.shape[:2]
-        bot.screen_img[180:180+h, 410:410+w] = tile
+        frame[180:180+h, 410:410+w] = tile
         self.assertEqual(bot._screen()[0], "dauthuong")
-        bot.screen_img[506:516,205:660] = (41,28,22)
-        bot.screen_img[506,205:660] = (153,112,45)
-        bot.screen_img[515,205:660] = (175,123,52)
+        frame[506:516,205:660] = (41,28,22)
+        frame[506,205:660] = (153,112,45)
+        frame[515,205:660] = (175,123,52)
         self.assertEqual(bot._screen(), ("loading", None))
         self.run_frames("loading", ["loading", "loading"]).click.assert_not_called()
 
     def test_direct_entry(self):
-        for stage in ("choi", "dauthuong", "batdau", "accept", "surrender", "confirm"):
+        for stage in ("choi", "dauthuong", "batdau", "accept", "surrender"):
             with self.subTest(stage=stage):
                 self.run_frames(stage, [stage]).click.assert_called_once_with(57, 482)
+        exit_bot = self.run_frames("exit", ["surrender", "confirm"])
+        self.assertEqual(exit_bot.click.call_count, 2)
+        self.assertEqual(exit_bot.action, 30)
         self.run_frames("other", ["unknown", "locked", "unknown"]).click.assert_not_called()
         final = self.run_frames("final", ["game", "result"], 1)
         final.click.assert_not_called()
@@ -138,7 +150,10 @@ class ResumeTests(unittest.TestCase):
         import numpy as np
         bot = tool.AutoBot("test", 1)
         bot._screen_size = (960, 540)
-        bot.chup = lambda: True
+        def capture():
+            bot.screen_img = frame
+            return True
+        bot.chup = capture
         for name, stage, x, y in [
             ("choi", "choi", 650, 420), ("batdau", "batdau", 650, 420),
             ("dauthuong", "dauthuong", 220, 100), ("chapnhan", "accept", 400, 380),
@@ -146,11 +161,16 @@ class ResumeTests(unittest.TestCase):
             ("choilai", "result", 400, 380), ("xacnhan", "confirm", 480, 300),
             ("dauhang", "surrender", 400, 300), (None, "unknown", 0, 0)]:
             with self.subTest(name=name):
-                bot.screen_img = np.zeros((540, 960, 3), dtype=np.uint8)
+                frame = np.zeros((540, 960, 3), dtype=np.uint8)
+                bot.action = 29 if name in ("xacnhan", "dauhang") else 0
+                bot.surrender_sent = False
                 if name:
                     tpl = bot._resize_template(cv2.imread(name + ".png"))
                     h, w = tpl.shape[:2]
-                    bot.screen_img[y:y+h, x:x+w] = tpl
+                    frame[y:y+h, x:x+w] = tpl
+                if name == "xacnhan":
+                    self.assertNotEqual(bot._screen()[0], "confirm")
+                    bot.surrender_sent = True
                 self.assertEqual(bot._screen()[0], stage)
 
 
